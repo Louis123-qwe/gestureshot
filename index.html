@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GestureShot — Gesture P2P Screenshot</title>
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils@0.6/control_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.js" crossorigin="anonymous"></script>
+
+<!-- PeerJS for WebRTC P2P -->
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.2/dist/peerjs.min.js"></script>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap');
+
+:root {
+  --bg: #050810;
+  --surface: #0c1020;
+  --border: #1a2540;
+  --glow: #00d4ff;
+  --glow2: #ff3d7f;
+  --text: #ccd6f0;
+  --muted: #3d5070;
+  --success: #00ffaa;
+  --warn: #ffcc00;
+}
+
+* { margin:0; padding:0; box-sizing:border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Share Tech Mono', monospace;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* Grid bg */
+body::before {
+  content:'';
+  position: fixed; inset:0;
+  background-image:
+    linear-gradient(rgba(0,212,255,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,212,255,0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Glow orbs */
+.orb {
+  position: fixed;
+  border-radius: 50%;
+  filter: blur(80px);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.12;
+}
+.orb1 { width:400px;height:400px;background:var(--glow);top:-100px;left:-100px; }
+.orb2 { width:300px;height:300px;background:var(--glow2);bottom:-80px;right:-80px; }
+
+/* Layout */
+.app {
+  position: relative;
+  z-index: 1;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+/* Header */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.logo {
+  font-family: 'Rajdhani', sans-serif;
+  font-weight: 700;
+  font-size: 1.6rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.logo span { color: var(--glow); }
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.status-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: background 0.4s, box-shadow 0.4s;
+}
+.status-dot.online { background: var(--success); box-shadow: 0 0 8px var(--success); }
+.status-dot.connecting { background: var(--warn); box-shadow: 0 0 8px var(--warn); animation: pulse-dot 1s infinite; }
+@keyframes pulse-dot { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+/* Main grid */
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.2rem;
+}
+
+/* Panel */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  position: relative;
+}
+.panel::before {
+  content:'';
+  position:absolute;
+  top:0;left:0;right:0;
+  height:1px;
+  background: linear-gradient(90deg, transparent, var(--glow), transparent);
+  opacity: 0.3;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.8rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.panel-title {
+  font-family: 'Rajdhani', sans-serif;
+  font-weight: 600;
+  font-size: 0.85rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--glow);
+}
+.panel-tag {
+  font-size: 0.55rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* Camera feed */
+.camera-wrap {
+  position: relative;
+  background: #000;
+  aspect-ratio: 16/10;
+  overflow: hidden;
+}
+#videoEl {
+  width:100%; height:100%;
+  object-fit:cover;
+  transform: scaleX(-1);
+  display: block;
+}
+#handCanvas {
+  position:absolute; inset:0;
+  width:100%; height:100%;
+  transform: scaleX(-1);
+}
+
+/* HUD overlay */
+.hud {
+  position:absolute; inset:0;
+  pointer-events:none;
+}
+.hud-corner {
+  position:absolute;
+  width:20px; height:20px;
+  border-color: var(--glow);
+  border-style: solid;
+  opacity: 0.5;
+}
+.hud-corner.tl{top:10px;left:10px;border-width:2px 0 0 2px;}
+.hud-corner.tr{top:10px;right:10px;border-width:2px 2px 0 0;}
+.hud-corner.bl{bottom:10px;left:10px;border-width:0 0 2px 2px;}
+.hud-corner.br{bottom:10px;right:10px;border-width:0 2px 2px 0;}
+
+/* Gesture indicator */
+.gesture-hud {
+  position:absolute;
+  bottom:10px; left:50%;
+  transform: translateX(-50%);
+  background: rgba(5,8,16,0.85);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 14px;
+  font-size: 0.6rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: all 0.3s;
+}
+.gesture-hud.detected {
+  color: var(--glow);
+  border-color: var(--glow);
+  box-shadow: 0 0 12px rgba(0,212,255,0.3);
+}
+.gesture-hud.capturing {
+  color: var(--glow2);
+  border-color: var(--glow2);
+  box-shadow: 0 0 12px rgba(255,61,127,0.4);
+  animation: flash-pill 0.3s ease;
+}
+@keyframes flash-pill {
+  0%{transform:translateX(-50%) scale(1.1)}
+  100%{transform:translateX(-50%) scale(1)}
+}
+
+/* Flash effect */
+.flash {
+  position:absolute;inset:0;
+  background: white;
+  opacity:0;
+  pointer-events:none;
+  transition: opacity 0.05s;
+}
+.flash.go { opacity: 0.9; transition: opacity 0.4s; }
+
+/* Connect panel content */
+.connect-body {
+  padding: 1.2rem 1rem;
+}
+
+.field-label {
+  font-size: 0.6rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 0.4rem;
+}
+
+.room-display {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1.2rem;
+}
+.room-id {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 0.85rem;
+  color: var(--glow);
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.copy-btn {
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.9rem;
+  color: var(--text);
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 0.65rem;
+  cursor: pointer;
+  letter-spacing: 0.1em;
+  transition: background 0.2s, color 0.2s;
+  white-space: nowrap;
+}
+.copy-btn:hover { background: var(--glow); color: var(--bg); }
+.copy-btn.copied { background: var(--success); color: var(--bg); }
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin: 1rem 0;
+  color: var(--muted);
+  font-size: 0.6rem;
+  letter-spacing: 0.15em;
+}
+.divider::before,.divider::after {
+  content:'';flex:1;height:1px;background:var(--border);
+}
+
+.join-row {
+  display: flex;
+  gap: 0.5rem;
+}
+.join-input {
+  flex:1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  color: var(--text);
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 0.8rem;
+  outline: none;
+  transition: border-color 0.2s;
+  letter-spacing: 0.08em;
+}
+.join-input:focus { border-color: var(--glow); }
+.join-input::placeholder { color: var(--muted); }
+
+.join-btn {
+  background: var(--glow);
+  border: none;
+  border-radius: 8px;
+  padding: 0.6rem 1rem;
+  color: var(--bg);
+  font-family: 'Rajdhani', sans-serif;
+  font-weight: 700;
+  font-size: 0.85rem;
+  cursor: pointer;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  transition: opacity 0.2s, transform 0.15s;
+}
+.join-btn:hover { opacity: 0.85; transform: scale(1.03); }
+.join-btn:disabled { opacity: 0.3; cursor: not-allowed; transform: none; }
+
+/* Peer list */
+.peers-section {
+  margin-top: 1.2rem;
+}
+.peer-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 0.5rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  animation: slide-in 0.3s ease;
+}
+@keyframes slide-in {
+  from{opacity:0;transform:translateY(-6px)}
+  to{opacity:1;transform:translateY(0)}
+}
+.peer-dot {
+  width:7px;height:7px;border-radius:50%;
+  background:var(--success);
+  box-shadow:0 0 6px var(--success);
+  flex-shrink:0;
+}
+.peer-id { color: var(--glow); flex:1; }
+.peer-empty {
+  font-size:0.65rem;color:var(--muted);
+  letter-spacing:0.12em;text-transform:uppercase;
+  padding: 0.8rem 0;
+  text-align:center;
+}
+
+/* Gesture guide */
+.gesture-guide {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  padding: 1rem;
+}
+.gesture-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  transition: border-color 0.3s;
+}
+.gesture-item.active {
+  border-color: var(--glow2);
+  box-shadow: 0 0 10px rgba(255,61,127,0.2);
+}
+.gesture-icon { font-size: 1.4rem; flex-shrink:0; }
+.gesture-info {}
+.gesture-name {
+  font-family:'Rajdhani',sans-serif;
+  font-weight:600;
+  font-size:0.8rem;
+  letter-spacing:0.05em;
+}
+.gesture-desc {
+  font-size:0.55rem;
+  color:var(--muted);
+  letter-spacing:0.08em;
+  text-transform:uppercase;
+  margin-top:1px;
+}
+
+/* Received screenshots */
+.received-panel {
+  grid-column: 1 / -1;
+}
+.received-body {
+  padding: 1rem;
+  min-height: 160px;
+}
+.received-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+.received-empty {
+  display:flex;align-items:center;justify-content:center;
+  height:120px;
+  color:var(--muted);
+  font-size:0.65rem;
+  letter-spacing:0.15em;
+  text-transform:uppercase;
+}
+.shot-card {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  width: 180px;
+  flex-shrink: 0;
+  animation: pop-in 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  cursor: pointer;
+  transition: border-color 0.2s, transform 0.2s;
+}
+.shot-card:hover { border-color:var(--glow); transform:scale(1.02); }
+@keyframes pop-in {
+  from{opacity:0;transform:scale(0.85)}
+  to{opacity:1;transform:scale(1)}
+}
+.shot-card img { width:100%;display:block; }
+.shot-meta {
+  position:absolute;bottom:0;left:0;right:0;
+  background: linear-gradient(transparent, rgba(5,8,16,0.9));
+  padding:1.2rem 0.5rem 0.4rem;
+  font-size:0.55rem;
+  color:var(--muted);
+  letter-spacing:0.1em;
+}
+.shot-new-badge {
+  position:absolute;top:6px;right:6px;
+  background:var(--glow2);
+  color:var(--bg);
+  font-size:0.5rem;
+  padding:2px 6px;
+  border-radius:4px;
+  font-family:'Rajdhani',sans-serif;
+  font-weight:700;
+  letter-spacing:0.1em;
+}
+
+/* Log */
+.log-panel {
+  grid-column: 1 / -1;
+}
+.log-body {
+  padding: 0.8rem 1rem;
+  max-height: 100px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.log-entry {
+  font-size:0.62rem;
+  line-height:1.8;
+  letter-spacing:0.08em;
+  color: var(--muted);
+  border-left:2px solid var(--border);
+  padding-left:0.6rem;
+  margin-bottom:2px;
+}
+.log-entry .ts { color: var(--glow); margin-right:0.5rem; }
+.log-entry.info .ts { color:var(--glow); }
+.log-entry.success .ts { color:var(--success); }
+.log-entry.warn .ts { color:var(--warn); }
+.log-entry.error .ts { color:var(--glow2); }
+
+/* Lightbox */
+.lightbox {
+  position:fixed;inset:0;
+  background:rgba(5,8,16,0.95);
+  z-index:1000;
+  display:flex;align-items:center;justify-content:center;
+  opacity:0;pointer-events:none;
+  transition:opacity 0.3s;
+}
+.lightbox.open { opacity:1;pointer-events:all; }
+.lightbox img {
+  max-width:90vw;max-height:85vh;
+  border:1px solid var(--glow);
+  border-radius:8px;
+  box-shadow:0 0 60px rgba(0,212,255,0.2);
+}
+.lightbox-close {
+  position:absolute;top:1.5rem;right:1.5rem;
+  background:none;border:1px solid var(--border);
+  color:var(--text);border-radius:8px;
+  padding:6px 14px;cursor:pointer;
+  font-family:'Share Tech Mono',monospace;
+  font-size:0.7rem;letter-spacing:0.1em;
+}
+.lightbox-dl {
+  position:absolute;bottom:1.5rem;
+  background:var(--glow);border:none;
+  color:var(--bg);border-radius:8px;
+  padding:8px 20px;cursor:pointer;
+  font-family:'Rajdhani',sans-serif;font-weight:700;
+  font-size:0.85rem;letter-spacing:0.1em;
+  text-transform:uppercase;
+}
+
+/* Tooltip */
+.tooltip {
+  position:fixed;
+  background:var(--surface);
+  border:1px solid var(--glow);
+  border-radius:8px;
+  padding:6px 12px;
+  font-size:0.65rem;
+  letter-spacing:0.1em;
+  color:var(--glow);
+  pointer-events:none;
+  z-index:999;
+  opacity:0;
+  transition:opacity 0.2s;
+}
+.tooltip.show{opacity:1;}
+
+@media(max-width:700px){
+  .grid{grid-template-columns:1fr;}
+  .received-panel,.log-panel{grid-column:1;}
+  .gesture-guide{grid-template-columns:1fr 1fr;}
+}
+</style>
+</head>
+<body>
+<div class="orb orb1"></div>
+<div class="orb orb2"></div>
+
+<div class="app">
+  <header>
+    <div class="logo">Gesture<span>Shot</span></div>
+    <div class="status-bar">
+      <div class="status-dot" id="statusDot"></div>
+      <span id="statusText">Initializing…</span>
+    </div>
+  </header>
+
+  <div class="grid">
+
+    <!-- Camera -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Camera Feed</div>
+        <div class="panel-tag" id="gestureLabel">No gesture</div>
+      </div>
+      <div class="camera-wrap">
+        <video id="videoEl" autoplay muted playsinline></video>
+        <canvas id="handCanvas"></canvas>
+        <div class="hud">
+          <div class="hud-corner tl"></div>
+          <div class="hud-corner tr"></div>
+          <div class="hud-corner bl"></div>
+          <div class="hud-corner br"></div>
+          <div class="gesture-hud" id="gestureHud">Waiting for hand…</div>
+        </div>
+        <div class="flash" id="flashEl"></div>
+      </div>
+      <!-- Gesture guide -->
+      <div class="gesture-guide">
+        <div class="gesture-item" id="g-peace">
+          <div class="gesture-icon">✌️</div>
+          <div class="gesture-info">
+            <div class="gesture-name">Peace / V-Sign</div>
+            <div class="gesture-desc">Capture &amp; Send</div>
+          </div>
+        </div>
+        <div class="gesture-item" id="g-open">
+          <div class="gesture-icon">🖐️</div>
+          <div class="gesture-info">
+            <div class="gesture-name">Open Palm</div>
+            <div class="gesture-desc">Capture &amp; Send</div>
+          </div>
+        </div>
+        <div class="gesture-item" id="g-thumb">
+          <div class="gesture-icon">👍</div>
+          <div class="gesture-info">
+            <div class="gesture-name">Thumbs Up</div>
+            <div class="gesture-desc">Capture &amp; Send</div>
+          </div>
+        </div>
+        <div class="gesture-item" id="g-fist">
+          <div class="gesture-icon">✊</div>
+          <div class="gesture-info">
+            <div class="gesture-name">Closed Fist</div>
+            <div class="gesture-desc">Stop / Cancel</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Connect -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">P2P Connection</div>
+        <div class="panel-tag">WebRTC</div>
+      </div>
+      <div class="connect-body">
+        <div class="field-label">Your Room ID — share this</div>
+        <div class="room-display">
+          <div class="room-id" id="myRoomId">Generating…</div>
+          <button class="copy-btn" id="copyBtn" onclick="copyRoomId()">Copy</button>
+        </div>
+
+        <div class="divider">or join a room</div>
+
+        <div class="join-row">
+          <input class="join-input" id="joinInput" placeholder="Paste Room ID here…" />
+          <button class="join-btn" id="joinBtn" onclick="joinRoom()">Connect</button>
+        </div>
+
+        <div class="peers-section">
+          <div class="field-label" style="margin-top:1rem">Connected Peers</div>
+          <div id="peerList"><div class="peer-empty">No peers yet</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Received screenshots -->
+    <div class="panel received-panel">
+      <div class="panel-header">
+        <div class="panel-title">Received Shots</div>
+        <div class="panel-tag" id="shotCount">0 shots</div>
+      </div>
+      <div class="received-body">
+        <div class="received-grid" id="receivedGrid">
+          <div class="received-empty">Gesture screenshots from peers appear here</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="panel log-panel">
+      <div class="panel-header">
+        <div class="panel-title">System Log</div>
+        <div class="panel-tag">Live</div>
+      </div>
+      <div class="log-body" id="logBody"></div>
+    </div>
+
+  </div>
+</div>
+
+<!-- Lightbox -->
+<div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
+  <button class="lightbox-close" onclick="closeLightbox()">✕ Close</button>
+  <img id="lightboxImg" src="" alt="Screenshot" />
+  <button class="lightbox-dl" onclick="downloadShot()">↓ Download</button>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+// ─── State ───────────────────────────────────────────────────────────────────
+let peer = null;
+let myId = null;
+let connections = {};      // peerId → DataConnection
+let lastGesture = null;
+let gestureHoldStart = null;
+let captureCooldown = false;
+let captureCanvas = document.createElement('canvas');
+let shotCount = 0;
+let currentLightboxSrc = null;
+
+const videoEl     = document.getElementById('videoEl');
+const handCanvas  = document.getElementById('handCanvas');
+const hCtx        = handCanvas.getContext('2d');
+const gestureHud  = document.getElementById('gestureHud');
+const gestureLabel= document.getElementById('gestureLabel');
+const flashEl     = document.getElementById('flashEl');
+const statusDot   = document.getElementById('statusDot');
+const statusText  = document.getElementById('statusText');
+const logBody     = document.getElementById('logBody');
+const peerList    = document.getElementById('peerList');
+const receivedGrid= document.getElementById('receivedGrid');
+const myRoomIdEl  = document.getElementById('myRoomId');
+
+// ─── Logging ──────────────────────────────────────────────────────────────────
+function log(msg, type='info') {
+  const ts = new Date().toLocaleTimeString('en',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const el = document.createElement('div');
+  el.className = `log-entry ${type}`;
+  el.innerHTML = `<span class="ts">[${ts}]</span>${msg}`;
+  logBody.prepend(el);
+  if (logBody.children.length > 50) logBody.removeChild(logBody.lastChild);
+}
+
+// ─── Status ───────────────────────────────────────────────────────────────────
+function setStatus(text, state) {
+  statusText.textContent = text;
+  statusDot.className = 'status-dot ' + (state||'');
+}
+
+// ─── PeerJS ───────────────────────────────────────────────────────────────────
+function initPeer() {
+  setStatus('Connecting to signaling…', 'connecting');
+  log('Initializing WebRTC peer…');
+
+  peer = new Peer(undefined, {
+    host: '0.peerjs.com', port: 443, path: '/', secure: true,
+    config: { iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:global.stun.twilio.com:3478' }
+    ]}
+  });
+
+  peer.on('open', id => {
+    myId = id;
+    myRoomIdEl.textContent = id;
+    setStatus('Ready — share your Room ID', 'online');
+    log(`Peer ID assigned: ${id.slice(0,12)}…`, 'success');
+  });
+
+  peer.on('connection', conn => {
+    log(`Incoming connection from ${conn.peer.slice(0,12)}…`, 'info');
+    setupConn(conn);
+  });
+
+  peer.on('error', e => {
+    log(`Peer error: ${e.type}`, 'error');
+    setStatus('Connection error', '');
+  });
+
+  peer.on('disconnected', () => {
+    log('Disconnected from server — reconnecting…', 'warn');
+    setStatus('Reconnecting…', 'connecting');
+    peer.reconnect();
+  });
+}
+
+function joinRoom() {
+  const targetId = document.getElementById('joinInput').value.trim();
+  if (!targetId || !peer) return;
+  if (connections[targetId]) { log('Already connected to that peer', 'warn'); return; }
+  log(`Connecting to ${targetId.slice(0,12)}…`);
+  const conn = peer.connect(targetId, { reliable: true });
+  setupConn(conn);
+  document.getElementById('joinInput').value = '';
+}
+
+function setupConn(conn) {
+  conn.on('open', () => {
+    connections[conn.peer] = conn;
+    log(`Connected to peer ${conn.peer.slice(0,12)}…`, 'success');
+    renderPeers();
+  });
+
+  conn.on('data', data => {
+    if (data.type === 'screenshot') {
+      log(`Screenshot received from ${conn.peer.slice(0,12)}…`, 'success');
+      addReceivedShot(data.image, conn.peer);
+    }
+  });
+
+  conn.on('close', () => {
+    delete connections[conn.peer];
+    log(`Peer ${conn.peer.slice(0,12)}… disconnected`, 'warn');
+    renderPeers();
+  });
+
+  conn.on('error', e => {
+    log(`Connection error: ${e}`, 'error');
+  });
+}
+
+function renderPeers() {
+  const ids = Object.keys(connections);
+  if (ids.length === 0) {
+    peerList.innerHTML = '<div class="peer-empty">No peers yet</div>';
+    return;
+  }
+  peerList.innerHTML = ids.map(id => `
+    <div class="peer-item">
+      <div class="peer-dot"></div>
+      <div class="peer-id">${id.slice(0,20)}…</div>
+    </div>
+  `).join('');
+}
+
+function copyRoomId() {
+  if (!myId) return;
+  navigator.clipboard.writeText(myId).then(() => {
+    const btn = document.getElementById('copyBtn');
+    btn.textContent = 'Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 2000);
+    log('Room ID copied to clipboard');
+  });
+}
+
+// ─── Capture & Send ───────────────────────────────────────────────────────────
+function captureAndSend() {
+  if (captureCooldown) return;
+  captureCooldown = true;
+
+  // Flash
+  flashEl.classList.add('go');
+  setTimeout(() => flashEl.classList.remove('go'), 400);
+
+  // Capture from video
+  captureCanvas.width  = videoEl.videoWidth  || 640;
+  captureCanvas.height = videoEl.videoHeight || 480;
+  const ctx2 = captureCanvas.getContext('2d');
+  ctx2.save();
+  ctx2.scale(-1, 1);
+  ctx2.drawImage(videoEl, -captureCanvas.width, 0, captureCanvas.width, captureCanvas.height);
+  ctx2.restore();
+
+  const imageData = captureCanvas.toDataURL('image/jpeg', 0.82);
+
+  const peerIds = Object.keys(connections);
+  if (peerIds.length === 0) {
+    log('No peers connected — screenshot saved locally only', 'warn');
+  } else {
+    peerIds.forEach(id => {
+      connections[id].send({ type: 'screenshot', image: imageData });
+    });
+    log(`Screenshot sent to ${peerIds.length} peer(s)`, 'success');
+  }
+
+  gestureHud.textContent = '📸 Captured!';
+  gestureHud.className = 'gesture-hud capturing';
+  setTimeout(() => { captureCooldown = false; }, 3000);
+}
+
+// ─── Received shots ───────────────────────────────────────────────────────────
+function addReceivedShot(src, peerId) {
+  shotCount++;
+  document.getElementById('shotCount').textContent = `${shotCount} shot${shotCount>1?'s':''}`;
+
+  // Remove empty state
+  const empty = receivedGrid.querySelector('.received-empty');
+  if (empty) empty.remove();
+
+  const card = document.createElement('div');
+  card.className = 'shot-card';
+  card.innerHTML = `
+    <img src="${src}" alt="Shot from ${peerId.slice(0,8)}" />
+    <div class="shot-meta">${new Date().toLocaleTimeString()} · ${peerId.slice(0,8)}…</div>
+    <div class="shot-new-badge">NEW</div>
+  `;
+  card.onclick = () => openLightbox(src);
+  receivedGrid.prepend(card);
+
+  setTimeout(() => card.querySelector('.shot-new-badge')?.remove(), 4000);
+}
+
+// ─── Lightbox ─────────────────────────────────────────────────────────────────
+function openLightbox(src) {
+  currentLightboxSrc = src;
+  document.getElementById('lightboxImg').src = src;
+  document.getElementById('lightbox').classList.add('open');
+}
+function closeLightbox(e) {
+  if (!e || e.target === document.getElementById('lightbox') || e.target.tagName==='BUTTON') {
+    document.getElementById('lightbox').classList.remove('open');
+  }
+}
+function downloadShot() {
+  if (!currentLightboxSrc) return;
+  const a = document.createElement('a');
+  a.href = currentLightboxSrc;
+  a.download = `gestureshot-${Date.now()}.jpg`;
+  a.click();
+}
+
+// ─── MediaPipe Hands ──────────────────────────────────────────────────────────
+const CAPTURE_GESTURES = ['peace', 'open_palm', 'thumbs_up'];
+const HOLD_MS = 800; // hold gesture for 0.8s to fire
+
+function classifyGesture(landmarks) {
+  // landmark indices: 4=thumb tip, 8=index tip, 12=middle tip, 16=ring tip, 20=pinky tip
+  // MCP joints: 2=thumb, 5=index, 9=middle, 13=ring, 17=pinky
+  const lm = landmarks;
+
+  const fingerExtended = (tip, mcp) => lm[tip].y < lm[mcp].y - 0.02;
+  const fingerCurled   = (tip, mcp) => lm[tip].y > lm[mcp].y - 0.01;
+
+  const index  = fingerExtended(8, 5);
+  const middle = fingerExtended(12, 9);
+  const ring   = fingerCurled(16, 13);
+  const pinky  = fingerCurled(20, 17);
+  const thumb  = lm[4].x < lm[3].x - 0.02 || lm[4].x > lm[3].x + 0.02;
+
+  // Peace / V-sign: index + middle up, ring + pinky down
+  if (index && middle && ring && pinky) return 'peace';
+
+  // Open palm: all 4 fingers extended
+  if (index && middle && fingerExtended(16,13) && fingerExtended(20,17)) return 'open_palm';
+
+  // Thumbs up: only thumb extended, others curled
+  const thumbUp = lm[4].y < lm[3].y - 0.04;
+  if (thumbUp && !index && !middle) return 'thumbs_up';
+
+  // Fist: all curled
+  if (!index && !middle) return 'fist';
+
+  return 'none';
+}
+
+const GESTURE_IDS = {
+  peace: 'g-peace',
+  open_palm: 'g-open',
+  thumbs_up: 'g-thumb',
+  fist: 'g-fist',
+};
+
+const GESTURE_LABELS = {
+  peace: '✌️ Peace — Hold to capture',
+  open_palm: '🖐️ Open Palm — Hold to capture',
+  thumbs_up: '👍 Thumbs Up — Hold to capture',
+  fist: '✊ Fist detected',
+  none: 'Hand detected…',
+};
+
+function onHandResults(results) {
+  handCanvas.width  = videoEl.videoWidth  || handCanvas.clientWidth;
+  handCanvas.height = videoEl.videoHeight || handCanvas.clientHeight;
+  hCtx.clearRect(0, 0, handCanvas.width, handCanvas.height);
+
+  // Clear all active gesture highlights
+  Object.values(GESTURE_IDS).forEach(id => {
+    document.getElementById(id)?.classList.remove('active');
+  });
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    lastGesture = null;
+    gestureHoldStart = null;
+    if (!captureCooldown) {
+      gestureHud.textContent = 'Waiting for hand…';
+      gestureHud.className = 'gesture-hud';
+    }
+    gestureLabel.textContent = 'No gesture';
+    return;
+  }
+
+  const landmarks = results.multiHandLandmarks[0];
+  const gesture = classifyGesture(landmarks);
+
+  // Draw skeleton
+  drawSkeleton(landmarks);
+
+  // Highlight gesture card
+  const gid = GESTURE_IDS[gesture];
+  if (gid) document.getElementById(gid)?.classList.add('active');
+
+  gestureLabel.textContent = gesture.replace('_',' ');
+
+  if (gesture !== lastGesture) {
+    lastGesture = gesture;
+    gestureHoldStart = CAPTURE_GESTURES.includes(gesture) ? Date.now() : null;
+  }
+
+  if (!captureCooldown) {
+    if (CAPTURE_GESTURES.includes(gesture)) {
+      const held = gestureHoldStart ? Date.now() - gestureHoldStart : 0;
+      const pct = Math.min(held / HOLD_MS * 100, 100);
+      gestureHud.textContent = `${GESTURE_LABELS[gesture]} (${Math.round(pct)}%)`;
+      gestureHud.className = 'gesture-hud detected';
+
+      if (held >= HOLD_MS) {
+        captureAndSend();
+        gestureHoldStart = null;
+      }
+    } else {
+      gestureHud.textContent = GESTURE_LABELS[gesture] || gesture;
+      gestureHud.className = 'gesture-hud';
+    }
+  }
+}
+
+function drawSkeleton(landmarks) {
+  const W = handCanvas.width, H = handCanvas.height;
+
+  const CONNECTIONS = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],
+    [0,17]
+  ];
+
+  hCtx.save();
+  hCtx.strokeStyle = 'rgba(0,212,255,0.6)';
+  hCtx.lineWidth = 1.5;
+  CONNECTIONS.forEach(([a,b]) => {
+    hCtx.beginPath();
+    hCtx.moveTo(landmarks[a].x * W, landmarks[a].y * H);
+    hCtx.lineTo(landmarks[b].x * W, landmarks[b].y * H);
+    hCtx.stroke();
+  });
+
+  landmarks.forEach((lm, i) => {
+    hCtx.beginPath();
+    hCtx.arc(lm.x * W, lm.y * H, i===0?5:3, 0, Math.PI*2);
+    hCtx.fillStyle = i===0 ? 'var(--glow2)' : 'var(--glow)';
+    hCtx.shadowColor = i===0 ? 'var(--glow2)' : 'var(--glow)';
+    hCtx.shadowBlur = 6;
+    hCtx.fill();
+  });
+  hCtx.restore();
+}
+
+async function initCamera() {
+  try {
+    const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${f}` });
+    hands.setOptions({ maxNumHands:1, modelComplexity:0, minDetectionConfidence:0.65, minTrackingConfidence:0.5 });
+    hands.onResults(onHandResults);
+
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode:'user', width:640, height:480 } });
+    videoEl.srcObject = stream;
+    await new Promise(res => videoEl.onloadedmetadata = res);
+
+    log('Camera stream started', 'success');
+
+    const cam = new Camera(videoEl, {
+      onFrame: async () => { await hands.send({ image: videoEl }); },
+      width: 640, height: 480
+    });
+    cam.start();
+    log('MediaPipe Hands model loaded', 'success');
+  } catch(e) {
+    log(`Camera error: ${e.message}`, 'error');
+    setStatus('Camera access denied', '');
+  }
+}
+
+// ─── Boot ─────────────────────────────────────────────────────────────────────
+log('GestureShot booting…');
+initPeer();
+initCamera();
+</script>
+</body>
+</html>
